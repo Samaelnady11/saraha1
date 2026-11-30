@@ -66,9 +66,10 @@ export const auth = ({ tokenType = TokenTypeEnum.ACCESS } = {}) => {
             token,
             tokenType,
           });
-        } catch {
-          throw new UnauthorizedException("Invalid or expired token");
-        }
+        } catch (err) {
+  console.log("JWT ERROR:", err.name, "-", err.message);
+  throw new UnauthorizedException("Invalid or expired token");
+}
 
         // Validate token payload
         if (
@@ -115,5 +116,23 @@ export const auth = ({ tokenType = TokenTypeEnum.ACCESS } = {}) => {
       default:
         throw new BadRequestException("Invalid auth method");
     }
-  });
-};
+  });};
+  export const optionalAuth = asyncHandler(async (req, res, next) => {
+  const authorization = req.headers.authorization;
+  if (!authorization) return next(); // مجهول
+
+  const [prefix, token] = authorization.split(' ');
+  if (prefix !== 'Bearer' || !token) {
+    throw new UnauthorizedException('Invalid auth method');
+  }
+
+  let payload;
+  try {
+    payload = verifyToken({ token });
+  } catch {
+    throw new UnauthorizedException('Invalid or expired token');
+  }
+
+  req.senderId = payload.sub ?? payload.id;
+  next();
+});

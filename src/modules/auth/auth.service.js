@@ -1,4 +1,3 @@
-
 import {
     cacheKeys,
     cacheService,
@@ -6,22 +5,22 @@ import {
     emailEvents,
     EmailEventsEnum,
     exceptions,
-    HashEnum,
+    genderEnum,
     myCompare,
     myHash,
     ProviderEnum
 } from "../../common/index.js";
 
+import { HashEnum } from "../../common/security/hash.js";
 import { encryption } from "../../common/security/encrypt.js";
 import { mydecrypt } from "../../common/security/encrypt.js";
 import configService from "../../config/config.service.js";
 import ur from "../../DB/repo/user.repo.js";
 import { OAuth2Client } from "google-auth-library";
-import { verifyToken } from "../../common/security/jwt.js";
 
 const client = new OAuth2Client(configService.GOOGLE_CLIENT_ID);
 
-// Helper
+// ---------- Helpers ----------
 const getUserData = (user) => {
     const result = user.toObject ? user.toObject() : { ...user };
 
@@ -34,30 +33,44 @@ const getUserData = (user) => {
     return result;
 };
 
-// Signup
+const generateOtp = () =>
+    Math.trunc(Math.random() * 10000).toString().padStart(4, "0");
+
+const forgetPasswordKey = (userId) => `forget-password::${userId}`;
+const otpCooldownKey = (userId) => `otp-cooldown::${userId}`;
+
+// ---------- Signup ----------
 export const signup = async (data) => {
     const exists = await ur.findOne({
         filter: { email: data.email },
         projection: { email: 1 }
     });
 
-    if (exists) exceptions.ConflictException("user already exists");
+    if (exists) throw new exceptions.ConflictException("user already exists");
 
     const { confirmPassword, ...userData } = data;
 
     userData.password = await myHash({
-        plaintext: userData.password,
+        plainText: userData.password,
         lib: HashEnum.argon
     });
 
-    userData.phone = encryption(userData.phone);
+    if (userData.phone) userData.phone = encryption(userData.phone);
+
+    if (typeof userData.gender === "string") {
+        const gender = genderEnum[userData.gender.toLowerCase()];
+
+        if (gender === undefined) {
+            throw new exceptions.BadRequestException("invalid gender");
+        }
+
+        userData.gender = gender;
+    }
 
     const user = await ur.create({ data: userData });
 
-    const otp = Math.trunc(Math.random() * 10000)
-        .toString()
-        .padStart(4, "5");
-
+    const otp = generateOtp();
+console.log("Signup OTP:", otp);
     await cacheService.set({
         key: cacheKeys.userOtpKey({ userId: user._id.toString() }),
         value: otp,
@@ -72,7 +85,7 @@ export const signup = async (data) => {
     return getUserData(user);
 };
 
-// Login
+// ---------- Login ----------
 export const login = async ({ email, password }) => {
     const user = await ur.findOne({
         filter: { email },
@@ -87,21 +100,21 @@ export const login = async ({ email, password }) => {
         options: { lean: true }
     });
 
-    if (!user) exceptions.NotFoundException("user not found");
+    if (!user) throw new exceptions.NotFoundException("user not found");
 
-    if (!user.confirmEmail) {
-        exceptions.ForbiddenException("user not confirmed");
-    }
+   // if (!user.confirmEmail) {
+      //  throw new exceptions.ForbiddenException("user not confirmed");
+   // }
 
     const matchPassword = await myCompare({
-        plaintext: password,
+        plainText: password,
         encrypted: user.password,
         lib: HashEnum.argon
     });
 
-    if (!matchPassword) exceptions.NotFoundException("user not found");
+    if (!matchPassword) throw new exceptions.NotFoundException("user not found");
 
-    return createTokens({
+    return await createTokens({
         options: {
             subject: user.id || user._id.toString(),
             issuer: "ali",
@@ -111,7 +124,7 @@ export const login = async ({ email, password }) => {
     });
 };
 
-// Google Login
+// ---------- Google Login ----------
 export const loginWithGmail = async (data) => {
     let ticket;
 
@@ -121,7 +134,7 @@ export const loginWithGmail = async (data) => {
             audience: configService.GOOGLE_CLIENT_ID
         });
     } catch {
-        exceptions.UnauthorizedException("Invalid Google ID token");
+        throw new exceptions.UnauthorizedException("Invalid Google ID token");
     }
 
     const payload = ticket.getPayload();
@@ -131,7 +144,7 @@ export const loginWithGmail = async (data) => {
         !payload.email ||
         payload.email_verified !== true
     ) {
-        exceptions.UnauthorizedException("this email is not verified");
+        throw new exceptions.UnauthorizedException("this email is not verified");
     }
 
     const email = payload.email.trim().toLowerCase();
@@ -158,7 +171,7 @@ export const loginWithGmail = async (data) => {
     }
 
     return {
-        tokens: createTokens({
+        tokens: await createTokens({
             options: {
                 subject: user.id || user._id.toString(),
                 issuer: "ali",
@@ -170,17 +183,17 @@ export const loginWithGmail = async (data) => {
     };
 };
 
-// Rotate Token
+// ---------- Rotate Token ----------
 export const rotateToken = async (user, payload) => {
     const accessIAT = payload.iat * 1000;
     const accessExpIn = configService.JWT_ACCESS_EXP * 1000;
     const accessExpAt = accessIAT + accessExpIn;
 
     if (Date.now() < accessExpAt) {
-        exceptions.ConflictException("access token still valid");
+        throw new exceptions.ConflictException("access token still valid");
     }
 
-    const tokens = createTokens({
+    const tokens = await createTokens({
         options: {
             subject: user.id || user._id.toString(),
             issuer: "ali",
@@ -192,7 +205,7 @@ export const rotateToken = async (user, payload) => {
     return tokens;
 };
 
-// Logout
+// ---------- Logout ----------
 export const logout = async (payload) => {
     const { exp, jti, sub } = payload;
 
@@ -210,24 +223,110 @@ export const logout = async (payload) => {
     return { ...payload, nowInSec, ttl };
 };
 
-// Confirm Email
+// ---------- Confirm Email ----------
 export const confirmEmail = async ({ email, otp }) => {
     const user = await ur.findOne({ filter: { email } });
 
-    if (!user) exceptions.NotFoundException("user not found");
+    if (!user) throw new exceptions.NotFoundException("user not found");
 
-    const storedOtp = await cacheService.get(
-        cacheKeys.userOtpKey({ userId: user._id.toString() })
-    );
+    if (user.confirmEmail) {
+        throw new exceptions.ConflictException("email already confirmed");
+    }
 
-    if (otp !== storedOtp) {
-        exceptions.BadRequestException("wrong otp");
+    const key = cacheKeys.userOtpKey({ userId: user._id.toString() });
+    const storedOtp = await cacheService.get(key);
+
+    if (!storedOtp || String(otp) !== String(storedOtp)) {
+        throw new exceptions.BadRequestException("wrong or expired otp");
     }
 
     user.confirmEmail = new Date();
     await user.save();
 
-    await cacheService.del([
-        cacheKeys.userOtpKey({ userId: user._id.toString() })
-    ]);
+    await cacheService.del([key]);
+};
+
+// ---------- Resend OTP ----------
+export const resendOtp = async ({ email }) => {
+    const user = await ur.findOne({ filter: { email } });
+
+    if (!user) throw new exceptions.NotFoundException("user not found");
+
+    if (user.confirmEmail) {
+        throw new exceptions.ConflictException("email already confirmed");
+    }
+
+    const userId = user._id.toString();
+
+    // cooldown 60s between requests
+    if (await cacheService.get(otpCooldownKey(userId))) {
+        throw new exceptions.BadRequestException("please wait before requesting another otp");
+    }
+
+    const otp = generateOtp();
+console.log("Resend OTP:", otp);
+    await cacheService.set({
+        key: cacheKeys.userOtpKey({ userId }),
+        value: otp,
+        ttl: 600
+    });
+
+    await cacheService.set({ key: otpCooldownKey(userId), value: "1", ttl: 60 });
+
+    emailEvents.emit(EmailEventsEnum.signup, {
+        receivers: { to: user.email },
+        otp
+    });
+
+    return { message: "otp sent" };
+};
+
+// ---------- Forget Password ----------
+export const forgetPassword = async ({ email }) => {
+    const user = await ur.findOne({ filter: { email } });
+
+    const message = "if the email exists, an otp was sent";
+
+    if (!user) return { message };
+
+    const otp = generateOtp();
+
+console.log("Forget Password OTP:", otp);
+
+    await cacheService.set({
+        key: forgetPasswordKey(user._id.toString()),
+        value: otp,
+        ttl: 600
+    });
+
+    emailEvents.emit(EmailEventsEnum.signup, {
+        receivers: { to: user.email },
+        otp
+    });
+
+    return { message };
+};
+
+// ---------- Reset Password ----------
+export const resetPassword = async ({ email, otp, password }) => {
+    const user = await ur.findOne({ filter: { email } });
+
+    if (!user) throw new exceptions.NotFoundException("user not found");
+
+    const key = forgetPasswordKey(user._id.toString());
+    const storedOtp = await cacheService.get(key);
+
+    if (!storedOtp || String(otp) !== String(storedOtp)) {
+        throw new exceptions.BadRequestException("wrong or expired otp");
+    }
+
+    user.password = await myHash({
+        plainText: password,
+        lib: HashEnum.argon
+    });
+
+    await user.save();
+    await cacheService.del([key]);
+
+    return { message: "password updated" };
 };

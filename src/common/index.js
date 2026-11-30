@@ -1,5 +1,5 @@
 
-
+export * from "./middleware/index.js";
 export {
   errorHandler,
   auth,

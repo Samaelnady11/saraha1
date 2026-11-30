@@ -63,7 +63,7 @@ export const createTokens = (data = {}) => {
     payload,
     options: {
       ...options,
-      audience: role,
+audience: String(role),
       expiresIn: configService.JWT_ACCESS_EXP,
       jwtid: jti,
     },
@@ -74,7 +74,7 @@ export const createTokens = (data = {}) => {
     payload,
     options: {
       ...options,
-      audience: role,
+audience: String(role),
       expiresIn: configService.JWT_REFRESH_EXP,
       jwtid: jti,
     },
@@ -85,7 +85,6 @@ export const createTokens = (data = {}) => {
 };
 
 // ==================== Verify Token ====================
-
 export const verifyToken = ({
   token,
   tokenType = TokenTypeEnum.ACCESS,
@@ -98,9 +97,7 @@ export const verifyToken = ({
 
   const audience = decoded.aud;
 
-  const role = Array.isArray(audience)
-    ? audience[0]
-    : audience;
+  const role = Array.isArray(audience) ? audience[0] : audience;
 
   if (!role) {
     throw new Error("Token audience is missing");

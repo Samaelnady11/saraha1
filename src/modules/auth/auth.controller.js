@@ -1,9 +1,21 @@
 import { Router } from "express";
 import * as authService from "./auth.service.js";
 import { asyncHandler } from "../../common/utils/exceptions.js";
-
+import { ProcessFiles } from "../../common/middleware/fileUpload.js";
 const authController = Router();
-
+authController.post(
+    "/upload",
+    ProcessFiles({
+        mode: "single",
+        fields: [{ name: "image" }]
+    }),
+    async (req, res, next) => {
+        return res.json({
+            message: "Image uploaded successfully",
+            file: req.file
+        });
+    }
+);
 // Register
 authController.post(
   "/register",
@@ -94,5 +106,21 @@ authController.post(
     });
   })
 );
+authController.post("/forget-password", async (req, res, next) => {
+    try {
+        const result = await authService.forgetPassword(req.body);
+        return res.status(200).json(result);
+    } catch (error) {
+        next(error);
+    }
+});
 
+authController.post("/reset-password", async (req, res, next) => {
+    try {
+        const result = await authService.resetPassword(req.body);
+        return res.status(200).json(result);
+    } catch (error) {
+        next(error);
+    }
+});
 export default authController;
